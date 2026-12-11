@@ -147,6 +147,9 @@
 		"connectionType": "cloud",
 		"dataSource": "push",
 		"messagebox": true,
+		"supportedMessages": {
+			"stateUsages": true
+		},
 		"adminUI": {
 			"config": "json",
 			"tab": "html"

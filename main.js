@@ -36,6 +36,7 @@ const { queuedPurges, queuePurge, purgeQueued } = require('./lib/purge');
 const { createMemory } = require('./lib/memory');
 const { createWatches } = require('./lib/watches');
 const { createJobs, localDay, MAX_WAKES_PER_DAY } = require('./lib/jobs');
+const { collectStateUsages, filterStateUsages } = require('./lib/state-usages');
 const { createLimits } = require('./lib/limits');
 const { findLogFile } = require('./lib/diagnostics');
 const {
@@ -391,6 +392,8 @@ class PiAgent extends utils.Adapter {
         this.recorderInstance = '';
         /** How long a restarted instance may take to run again. */
         this.restartWaitMs = 45_000;
+        /** How long getStateUsages waits for the start and for the conversation store; admin waits 10 s. */
+        this.stateUsagesWaitMs = 4000;
         /** Enabled instances of the scheduler adapter fullcalendar, e.g. ["fullcalendar.0"]. */
         this.schedulers = [];
         /** Commands on the host (updates of adapters) and their output. */
@@ -2514,6 +2517,83 @@ class PiAgent extends utils.Adapter {
     }
 
     /**
+     * The scheduled writes and the reminders of all conversations that are not done yet, for getStateUsages: the
+     * state of a write, and the voice satellite a message is spoken on.
+     *
+     * @returns {Promise<Array<{ kind: string, at: number, state?: string, tts?: string }>>} planned tasks
+     */
+    async plannedStateWrites() {
+        const inspection = await this.harness.inspect(this.context);
+        return inspection.tasks
+            .map(t => t.record)
+            .filter(r => ['iobroker.reminder', 'iobroker.write'].includes(String(r.kind)))
+            .map(r => {
+                const input = Object(r.input);
+                const tts = typeof input.voice?.tts === 'string' && input.voice.tts ? input.voice.tts : undefined;
+                return r.kind === 'iobroker.write'
+                    ? { kind: 'write', at: Number(input.at), state: String(input.id), tts }
+                    : { kind: 'reminder', at: Number(input.at), tts };
+            });
+    }
+
+    /**
+     * Where pi-agent uses states, for admin (message getStateUsages, common.supportedMessages.stateUsages): the write
+     * permissions, the background jobs, the watches of notify_when, the scheduled writes and the messengers.
+     *
+     * @param {unknown} message `{ ids?: string[], lang?: string }`: only the usages of these IDs and the patterns that
+     *   match one of them, the texts in this language
+     * @returns {Promise<{ version: 1, usages: object[], error?: string }>} the answer (StateUsagesAnswer)
+     */
+    async getStateUsages(message) {
+        const request = Object(message);
+        const ids = Array.isArray(request.ids) ? request.ids.filter(id => typeof id === 'string' && id) : undefined;
+        const lang = typeof request.lang === 'string' && request.lang ? request.lang : await this.systemLanguage();
+        // the jobs and watches are loaded at the end of the start
+        const within = promise => {
+            let timer;
+            const late = new Promise((_, reject) => {
+                timer = this.setTimeout(() => reject(new Error('no answer in time')), this.stateUsagesWaitMs);
+            });
+            return Promise.race([promise, late]).finally(() => timer && this.clearTimeout(timer));
+        };
+        const errors = [];
+        const ready = await within(this.readyPromise).then(
+            () => true,
+            () => false,
+        );
+        let planned = [];
+        if (!ready) {
+            errors.push('The instance is still starting');
+        } else if (this.harness) {
+            try {
+                planned = await within(this.plannedStateWrites());
+            } catch (e) {
+                errors.push(`The scheduled writes could not be read: ${e.message}`);
+            }
+        }
+        const usages = collectStateUsages({
+            namespace: this.namespace,
+            config: this.config,
+            dryRun: Boolean(this.config.dryRun),
+            allowed: id => isWriteAllowed(id, this.allowlist),
+            jobs: this.jobs.list(),
+            watches: this.watches.all(),
+            planned,
+            messengers: [...this.channels.values()].map(c => ({
+                instance: c.instance,
+                files: Boolean(c.voiceOn || c.photosOn),
+            })),
+            timeZone: this.timeZone,
+            lang,
+        });
+        return {
+            version: 1,
+            usages: filterStateUsages(usages, ids),
+            ...(errors.length ? { error: errors.join('; ') } : {}),
+        };
+    }
+
+    /**
      * Cancel a reminder or a scheduled write of a conversation.
      *
      * @param {unknown} conversationId conversation
@@ -3279,6 +3359,20 @@ class PiAgent extends utils.Adapter {
             }
             if (obj.callback) {
                 this.sendTo(obj.from, obj.command, options, obj.callback);
+            }
+            return;
+        }
+        if (obj?.command === 'getStateUsages') {
+            // admin asks where the states are used (common.supportedMessages.stateUsages): without ids whenever its
+            // object browser opens, with ids for one object or before deleting
+            let answer;
+            try {
+                answer = await this.getStateUsages(obj.message);
+            } catch (e) {
+                answer = { version: 1, usages: [], error: e.message };
+            }
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, answer, obj.callback);
             }
             return;
         }

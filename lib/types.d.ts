@@ -148,3 +148,27 @@ export interface Policy {
         ) => Promise<string>;
     };
 }
+
+/** How a state is used: its value is read, it is written, or its change starts something. */
+export type StateUsageAccess = 'read' | 'write' | 'trigger';
+
+/**
+ * One place where pi-agent uses a state, for admin (`StateUsage` of js-controller 8, message getStateUsages; the
+ * installed `@iobroker/types` may not have it yet).
+ */
+export interface StateUsage {
+    /** ID of the state, or a pattern if `pattern` is set: "*" as wildcard or "/regex/flags". */
+    id: string;
+    /** `id` is a pattern. */
+    pattern?: boolean;
+    /** How the state is used there. */
+    access?: StateUsageAccess[];
+    /** The place, from coarse to fine, in the requested language. */
+    where: string[];
+    /** The object that holds the usage. */
+    objectId?: string;
+    /** Route inside admin ("#..."). */
+    link?: string;
+    /** false: the usage does nothing now (job paused, simulation mode, permission taken away). */
+    active?: boolean;
+}
