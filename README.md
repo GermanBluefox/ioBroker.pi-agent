@@ -625,6 +625,7 @@ the last copy.
   adapter gives of its commands and states (message `help`, `common.supportedMessages.help`), without a write
   permission; `list_instances` marks those adapters with `"help": true`; the description of `send_to` points to it
   instead of telling the model to send `help` itself (that needed a write permission)
+- (@GermanBluefox) admin shows which states the jobs, notifications and write permissions use (message `getStateUsages`)
 
 ### 0.11.0 (2026-11-18)
 
